@@ -2,6 +2,8 @@
   "name": "og-checker",
   "main": "src/index.ts",
   "compatibility_date": "2026-10-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "browser": { "binding": "BROWSER" },
   "observability": { "enabled": true },
   "routes": [{ "pattern": "og-checker.brianvia.com", "custom_domain": true }]
 }

@@ -12,5 +12,8 @@
     "oxlint": "1.82.0",
     "typescript": "6.0.3",
     "wrangler": "^4.130.0"
+  },
+  "dependencies": {
+    "@cloudflare/puppeteer": "^1.4.0"
   }
 }

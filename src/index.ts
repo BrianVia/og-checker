@@ -1,3 +1,4 @@
+import puppeteer from "@cloudflare/puppeteer";
 import { page } from "./page.ts";
 
 // One Worker: GET / serves the checker page, GET /api?url= fetches a page and reports its share tags.
@@ -43,6 +44,24 @@ function allowed(url: URL): boolean {
   return true;
 }
 
+// HTMLRewriter hands attributes over raw; apps decode entities like &#124; before showing them.
+const named: Record<string, string> = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  nbsp: "\u00a0",
+};
+const decode = (text: string) =>
+  text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (whole, code: string) =>
+    code[0] === "#"
+      ? String.fromCodePoint(
+          code[1].toLowerCase() === "x" ? parseInt(code.slice(2), 16) : Number(code.slice(1)),
+        )
+      : (named[code.toLowerCase()] ?? whole),
+  );
+
 async function readTags(response: Response) {
   const tags: Record<string, string> = {};
   let title = "";
@@ -56,7 +75,7 @@ async function readTags(response: Response) {
         if (!key || content === null) return;
         const name = key.toLowerCase();
         if (/^(og|twitter|article|fb):/.test(name) || ["description", "theme-color"].includes(name))
-          tags[name] ??= content;
+          tags[name] ??= decode(content);
       },
     })
     .on("title", {
@@ -163,6 +182,8 @@ function findings(report: Omit<Report, "findings">): Finding[] {
   if (description && description.length > 200)
     add("info", `Description is ${description.length} characters; previews show about 150-200.`);
   if (!tags["og:url"]) add("info", "No og:url; apps use the URL as shared.");
+  if (tags["twitter:card"] === "summary")
+    add("info", "twitter:card is summary: X shows a small square thumbnail, not a large image.");
   if (!tags["twitter:card"])
     add("warn", "No twitter:card; X shows a small summary card, not a large image.");
 
@@ -230,19 +251,52 @@ async function check(target: string): Promise<Report> {
   return { ...base, findings: findings(base) };
 }
 
+function targetOf(input: string): URL | null {
+  try {
+    const target = new URL(/^https?:\/\//i.test(input) ? input : `https://${input}`);
+    return allowed(target) ? target : null;
+  } catch {
+    return null;
+  }
+}
+
+// A real screenshot of the checker's own result page, so a shared checker link previews as the
+// result. Kept a day in the edge cache: repeat shares never start a browser.
+async function shareImage(
+  env: Env,
+  ctx: ExecutionContext,
+  origin: string,
+  target: URL,
+): Promise<Response> {
+  const key = new Request(`${origin}/og.png?url=${encodeURIComponent(target.toString())}`);
+  const cached = await caches.default.match(key);
+  if (cached) return cached;
+  const browser = await puppeteer.launch(env.BROWSER);
+  try {
+    const tab = await browser.newPage();
+    await tab.setViewport({ width: 1200, height: 630 });
+    await tab.goto(`${origin}/?shot=1&url=${encodeURIComponent(target.toString())}`, {
+      waitUntil: "networkidle0",
+      timeout: 20_000,
+    });
+    const png = await tab.screenshot({ type: "png" });
+    const response = new Response(png, {
+      headers: { "Content-Type": "image/png", "Cache-Control": "public, max-age=86400" },
+    });
+    ctx.waitUntil(caches.default.put(key, response.clone()));
+    return response;
+  } finally {
+    await browser.close();
+  }
+}
+
 export default {
-  async fetch(request): Promise<Response> {
+  async fetch(request, env, ctx): Promise<Response> {
     const url = new URL(request.url);
+    const input = url.searchParams.get("url")?.trim() ?? "";
+    const target = input ? targetOf(input) : null;
     if (url.pathname === "/api") {
-      const input = url.searchParams.get("url")?.trim() ?? "";
-      let target: URL;
-      try {
-        target = new URL(/^https?:\/\//i.test(input) ? input : `https://${input}`);
-      } catch {
-        return Response.json({ error: "That is not a URL." }, { status: 400 });
-      }
-      if (!allowed(target))
-        return Response.json({ error: "Only public http(s) URLs." }, { status: 400 });
+      if (!target) return Response.json({ error: "Only public http(s) URLs." }, { status: 400 });
       try {
         return Response.json(await check(target.toString()), {
           headers: { "Cache-Control": "no-store" },
@@ -252,8 +306,22 @@ export default {
         return Response.json({ error: `Could not fetch the page: ${message}` }, { status: 502 });
       }
     }
-    if (url.pathname === "/")
-      return new Response(page, { headers: { "Content-Type": "text/html; charset=utf-8" } });
+    if (url.pathname === "/og.png") {
+      if (!target) return new Response("Bad url", { status: 400 });
+      try {
+        return await shareImage(env, ctx, url.origin, target);
+      } catch (error) {
+        console.error("screenshot failed", error instanceof Error ? error.message : String(error));
+        return new Response("Screenshot failed", { status: 503 });
+      }
+    }
+    if (url.pathname === "/") {
+      // With ?url=, check on the server too: the title, description, and share image name the
+      // site, and the page renders the embedded report without a second fetch.
+      const report = target ? await check(target.toString()).catch(() => null) : null;
+      const html = page(url.origin, report, url.searchParams.has("shot"));
+      return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8" } });
+    }
     return new Response("Not found", { status: 404 });
   },
-} satisfies ExportedHandler;
+} satisfies ExportedHandler<Env>;

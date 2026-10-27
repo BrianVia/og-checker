@@ -1,12 +1,52 @@
+import type { Report } from "./index.ts";
+
 // The whole front end: one page, no build step. Every value from the checked site goes in through
-// textContent or a validated src, never innerHTML.
-export const page = `<!doctype html>
+// textContent or a validated src, never innerHTML; in the server-rendered head, through escape().
+
+const escape = (text: string) => text.replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`);
+
+function siteName(report: Report): string {
+  return report.tags["og:site_name"] ?? new URL(report.finalUrl).hostname.replace(/^www\./, "");
+}
+
+function head(origin: string, report: Report | null): string {
+  if (!report)
+    return `<title>OG Checker</title>
+<meta name="description" content="See how any link previews on Slack, X, LinkedIn, Facebook, and iMessage, and what is wrong with its share tags.">`;
+  const title = `OG Checker: ${siteName(report)}`;
+  const host = new URL(report.finalUrl).hostname.replace(/^www\./, "");
+  const problems = report.findings.filter((finding) => finding.level !== "info").length;
+  const description = `${problems ? `${problems} problem${problems === 1 ? "" : "s"}` : "No problems"}: how ${host} previews on Slack, X, LinkedIn, Facebook, and iMessage.`;
+  const image = `${origin}/og.png?url=${encodeURIComponent(report.url)}`;
+  const self = `${origin}/?url=${encodeURIComponent(report.url)}`;
+  return [
+    `<title>${escape(title)}</title>`,
+    `<meta name="description" content="${escape(description)}">`,
+    `<meta property="og:type" content="website">`,
+    `<meta property="og:site_name" content="OG Checker">`,
+    `<meta property="og:title" content="${escape(title)}">`,
+    `<meta property="og:description" content="${escape(description)}">`,
+    `<meta property="og:url" content="${escape(self)}">`,
+    `<meta property="og:image" content="${escape(image)}">`,
+    `<meta property="og:image:width" content="1200">`,
+    `<meta property="og:image:height" content="630">`,
+    `<meta name="twitter:card" content="summary_large_image">`,
+    `<meta name="twitter:title" content="${escape(title)}">`,
+    `<meta name="twitter:description" content="${escape(description)}">`,
+    `<meta name="twitter:image" content="${escape(image)}">`,
+  ].join("\n");
+}
+
+export function page(origin: string, report: Report | null, shot: boolean): string {
+  // In a script element, "<" is the only character that can end it early.
+  const embedded = JSON.stringify(report).replace(/</g, "\\u003c");
+  const heading = shot && report ? `OG Checker: ${siteName(report)}` : "OG Checker";
+  return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>OG Checker</title>
-<meta name="description" content="See how any link previews on Slack, X, LinkedIn, Facebook, and iMessage, and what is wrong with its share tags.">
+${head(origin, report)}
 <style>
 :root {
   color-scheme: light dark;
@@ -66,11 +106,18 @@ td { padding: 8px 12px; border-top: 1px solid var(--line); vertical-align: top; 
 td:first-child { width: 220px; color: var(--muted); font-family: ui-monospace, monospace; font-size: 13px; }
 tr:first-child td { border-top: 0; }
 .note { color: var(--muted); font-size: 13px; margin-top: 8px; }
+/* The share-image screenshot: 1200x630, the problems and the first three previews. */
+.shot main { width: 1200px; margin: 0; padding: 28px 40px; }
+.shot form, .shot .sub, .shot .status, .shot .note, .shot .after { display: none; }
+.shot h2 { margin: 18px 0 8px; }
+.shot .findings li:nth-child(n+3) { display: none; }
+.shot .grid { grid-template-columns: repeat(3, 1fr); }
+.shot .grid > :nth-child(n+4) { display: none; }
 </style>
 </head>
-<body>
+<body${shot ? ' class="shot"' : ""}>
 <main>
-  <h1>OG Checker</h1>
+  <h1>${escape(heading)}</h1>
   <p class="sub">Paste a link to see how it previews when shared, and what is wrong with its tags.</p>
   <form id="form"><input id="url" type="text" inputmode="url" placeholder="https://example.com/page" autofocus><button>Check</button></form>
   <p class="status" id="status" role="status"></p>
@@ -80,10 +127,12 @@ tr:first-child td { border-top: 0; }
     <h2>Previews</h2>
     <div class="grid" id="previews"></div>
     <p class="note">Approximate: each app changes its layout now and then, and caches previews for days.</p>
+    <div class="after">
     <h2>Image</h2>
     <p id="imageInfo" class="muted"></p>
     <h2>Tags found</h2>
     <table id="tags"></table>
+    </div>
   </div>
 </main>
 <script>
@@ -202,8 +251,14 @@ $('form').addEventListener('submit', (e) => {
   history.replaceState(null, '', '?url=' + encodeURIComponent(url));
   run(url);
 });
+const embedded = ${embedded};
 const start = new URLSearchParams(location.search).get('url');
-if (start) { $('url').value = start; run(start); }
+if (embedded) {
+  $('url').value = start;
+  $('status').textContent = 'Checked ' + embedded.finalUrl + ' (HTTP ' + embedded.status + ')';
+  render(embedded);
+} else if (start) { $('url').value = start; run(start); }
 </script>
 </body>
 </html>`;
+}

@@ -7,7 +7,8 @@
     "noEmit": true,
     "lib": ["es2023"],
     "types": ["./worker-configuration.d.ts"],
-    "allowImportingTsExtensions": true
+    "allowImportingTsExtensions": true,
+    "skipLibCheck": true
   },
   "include": ["src"]
 }
