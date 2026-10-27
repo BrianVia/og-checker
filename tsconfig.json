@@ -1,0 +1,13 @@
+{
+  "compilerOptions": {
+    "target": "es2023",
+    "module": "es2022",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "noEmit": true,
+    "lib": ["es2023"],
+    "types": ["./worker-configuration.d.ts"],
+    "allowImportingTsExtensions": true
+  },
+  "include": ["src"]
+}
